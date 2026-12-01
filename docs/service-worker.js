@@ -1,10 +1,21 @@
 
-const SHELL_CACHE = "syndra-pwa-shell-v1";
+const SHELL_CACHE = "syndra-pwa-shell-v4";
 const API_CACHE = "syndra-pwa-api-v1";
 const FILE_CACHE = "syndra-pwa-files-v1";
 const IMAGE_CACHE = "syndra-pwa-images-v1";
 const CACHE_NAMES = [SHELL_CACHE, API_CACHE, FILE_CACHE, IMAGE_CACHE];
 const ROOT_URL = new URL("./", self.location.href).href;
+const IMAGE_PLACEHOLDER = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 220"><rect width="320" height="220" rx="18" fill="#f1f5f9"/><rect x="95" y="46" width="130" height="98" rx="12" fill="#e2e8f0" stroke="#94a3b8" stroke-width="4"/><circle cx="185" cy="76" r="11" fill="#94a3b8"/><path d="m105 132 35-36 24 24 16-16 35 34" fill="none" stroke="#94a3b8" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><text x="160" y="183" text-anchor="middle" fill="#64748b" font-family="system-ui,sans-serif" font-size="16" font-weight="600">Imagem indisponível</text></svg>`;
+
+function imagePlaceholderResponse(offline = false) {
+  const headers = {
+    "Content-Type": "image/svg+xml; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Syndra-Image-Fallback": "1"
+  };
+  if (offline) headers["X-Syndra-Offline"] = "1";
+  return new Response(IMAGE_PLACEHOLDER, { status: 200, headers });
+}
 
 function offlineCopy(response) {
   const headers = new Headers(response.headers);
@@ -77,10 +88,17 @@ async function imageFirst(request) {
   if (cached) return cached;
   try {
     const response = await fetch(request);
-    if (response.ok) await cache.put(request, response.clone());
+    if (!response.ok) return imagePlaceholderResponse();
+    if (response.ok && response.headers.get("X-Syndra-Image-Fallback") !== "1") {
+      try {
+        await cache.put(request, response.clone());
+      } catch (error) {
+        console.warn("Não foi possível guardar a imagem no cache offline.", error);
+      }
+    }
     return response;
   } catch (_) {
-    return new Response("", { status: 503, headers: { "X-Syndra-Offline": "1" } });
+    return imagePlaceholderResponse(true);
   }
 }
 

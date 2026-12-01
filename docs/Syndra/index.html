@@ -1317,6 +1317,23 @@
     const OFFLINE_FILE_CACHE_NAME = "syndra-pwa-files-v1";
     const OFFLINE_IMAGE_CACHE_NAME = "syndra-pwa-images-v1";
     const API_BASE_STORAGE_KEY = "syndra_api_base_url";
+    const DEVICE_ID_STORAGE_KEY = "syndra_device_id";
+    function createSyndraDeviceId() {
+      try {
+        const stored = localStorage.getItem(DEVICE_ID_STORAGE_KEY) || "";
+        if (/^[a-f0-9]{32}$/.test(stored)) return stored;
+      } catch (_) {}
+      const bytes = new Uint8Array(16);
+      try {
+        crypto.getRandomValues(bytes);
+      } catch (_) {
+        for (let index = 0; index < bytes.length; index++) bytes[index] = Math.floor(Math.random() * 256);
+      }
+      const deviceId = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+      try { localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId); } catch (_) {}
+      return deviceId;
+    }
+    const SYNDRA_DEVICE_ID = createSyndraDeviceId();
     let apiBaseOverride = "";
     let apiBaseLoadError = "";
     let apiHealthRequest = null;
@@ -1354,7 +1371,14 @@
       const route = String(path || "");
       const normalizedRoute = route.startsWith("/") ? route : `/${route}`;
       const base = apiBaseOverride && navigator.onLine ? apiBaseOverride : window.location.origin;
-      return `${base}${normalizedRoute}`;
+      const url = new URL(normalizedRoute, `${base}/`);
+      if (url.pathname.startsWith("/api/")) url.searchParams.set("device_id", SYNDRA_DEVICE_ID);
+      return url.href;
+    }
+    function localApiUrl(path) {
+      const url = new URL(String(path || ""), window.location.origin);
+      if (url.pathname.startsWith("/api/")) url.searchParams.set("device_id", SYNDRA_DEVICE_ID);
+      return url.href;
     }
     const nativeFetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
@@ -1380,6 +1404,7 @@
       });
     };
     const refreshedDownloadTasks = new Set();
+    const downloadCacheRetryAt = new Map();
     let taskFetchFailed = false;
     const chapterPageSize = 30;
     const textSearch = { query: "", results: [] };
@@ -2007,8 +2032,12 @@
       const cards = history.map(item => {
         const isAnime = item.kind === "anime";
         const ref = item.fonte === "GoMangas" ? "https://gomangas.com/" : "https://mangalivre.to/";
-        const coverUrl = isAnime ? (item.cover || item.banner || "") : item.capa;
-        const imgSrc = coverUrl ? (isAnime ? coverUrl : proxyUrl(coverUrl, ref)) : "";
+        const downloadedWork = isAnime ? null : findDownloadedManga(item.titulo);
+        const imgSrc = isAnime
+          ? item.cover || item.banner || ""
+          : downloadedWork?.cover
+            ? localApiUrl(`/api/file?path=${encodeURIComponent(downloadedWork.cover)}`)
+            : item.capa ? proxyUrl(item.capa, ref) : "";
         const when = timeAgo(item.ts);
         const removeKey = isAnime ? String(item.id) : item.url;
         const animeId = Number(item.id);
@@ -2123,7 +2152,10 @@
           </div>`;
         }
         const ref = item.fonte === "GoMangas" ? "https://gomangas.com/" : item.mangaUrl;
-        const cover = item.capa ? proxyUrl(item.capa, ref) : "";
+        const downloadedWork = findDownloadedManga(item.titulo);
+        const cover = downloadedWork?.cover
+          ? localApiUrl(`/api/file?path=${encodeURIComponent(downloadedWork.cover)}`)
+          : item.capa ? proxyUrl(item.capa, ref) : "";
         const pageIndex = Number.isFinite(Number(item.pageIndex)) ? Number(item.pageIndex) : 0;
         return `<div class="card">
           <div class="card-thumb">
@@ -3624,7 +3656,7 @@
       if (!globalLibraryData.length) { container.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum mang\u00e1 baixado ainda.</div>`; return; }
       container.innerHTML = globalLibraryData.map((obra, idx) => {
         const tid = `off-thumb-${prefix}-${idx}`;
-        const coverUrl = obra.cover ? apiUrl(`/api/file?path=${encodeURIComponent(obra.cover)}`) : getCachedCover(obra.manga);
+        const coverUrl = obra.cover ? localApiUrl(`/api/file?path=${encodeURIComponent(obra.cover)}`) : getCachedCover(obra.manga);
         if (!coverUrl) setTimeout(() => resolveOfflineCover(obra.manga, tid), 50);
         return `<div class="card" onclick="openOfflineManga(${idx})"><div class="card-thumb" id="${tid}">${coverUrl ? `<img src="${coverUrl}" alt="${esc(obra.manga)}" loading="lazy" />` : `<div class="card-no-img">Buscando capa...</div>`}<span class="source-tag source-offline">Offline</span></div><div class="card-body"><div class="card-title">${esc(obra.manga)} <span style="font-size:0.82em;color:var(--muted);font-weight:500;">(Offline)</span></div><div class="card-meta">${obra.items.length} cap\u00edtulo(s)</div><button class="btn btn-danger btn-sm" type="button" data-delete-offline-path="${esc(obra.manga)}" data-delete-offline-label="${esc(obra.manga)}" onclick="event.stopPropagation();deleteOfflineFromButton(this)">Apagar download</button></div></div>`;
       }).join("");
@@ -3635,6 +3667,8 @@
       homeLibraryRequest = fetchOfflineLibrary().then(library => {
         globalLibraryData = library;
         renderOfflineGrid("home-library-grid", "h");
+        loadHomeHistory();
+        loadRecentChapterHistory();
         return globalLibraryData;
       }).catch(err => {
         renderErrorPanel("home-library-grid", err, {
@@ -4146,11 +4180,20 @@
       }) || null;
     }
 
+    async function ensureOfflineWorkDetails(title) {
+      if (await getOfflineWorkRecordByTitle(title)) return;
+      const match = await findOnlineMangaMatch(title);
+      if (!match) throw new Error("Detalhes da obra não encontrados para leitura offline.");
+      const response = await fetch(`/api/manga?url=${encodeURIComponent(match.url)}&source=${encodeURIComponent(match.fonte)}`);
+      if (!response.ok) throw new Error("Não foi possível salvar os detalhes da obra para leitura offline.");
+      await saveOfflineWorkRecord(await response.json());
+    }
+
     async function cacheOfflineFile(path) {
       if (!("caches" in window)) throw new Error("O cache offline não é compatível com este navegador.");
       const route = `/api/file?path=${encodeURIComponent(path)}`;
       const url = new URL(apiUrl(route), window.location.href);
-      const localUrl = new URL(route, window.location.href);
+      const localUrl = new URL(localApiUrl(route), window.location.href);
       const cache = await caches.open(OFFLINE_FILE_CACHE_NAME);
       const cached = await cache.match(localUrl.href) || await cache.match(url.href);
       if (cached) {
@@ -4182,7 +4225,7 @@
       try {
         const route = `/api/file?path=${encodeURIComponent(path)}`;
         const url = new URL(apiUrl(route), window.location.href);
-        const localUrl = new URL(route, window.location.href);
+        const localUrl = new URL(localApiUrl(route), window.location.href);
         let response = null;
         let cache = null;
         if ("caches" in window) {
@@ -4236,7 +4279,7 @@
     async function cacheOfflineChapterPages(path) {
       const route = `/api/offline-chapter-pages?path=${encodeURIComponent(path)}`;
       const url = new URL(apiUrl(route), window.location.href);
-      const localUrl = new URL(route, window.location.href);
+      const localUrl = new URL(localApiUrl(route), window.location.href);
       const response = await fetch(url.href);
       if (!response.ok) throw new Error(`Não foi possível preparar as páginas de ${path}.`);
       const data = await response.json();
@@ -4248,6 +4291,16 @@
         }));
       }
       return data.pages;
+    }
+
+    async function getCachedOfflineChapterPages(path) {
+      if (!("caches" in window)) return null;
+      const route = `/api/offline-chapter-pages?path=${encodeURIComponent(path)}`;
+      const cache = await caches.open(OFFLINE_API_CACHE_NAME);
+      const response = await cache.match(localApiUrl(route));
+      if (!response) return null;
+      const data = await response.json();
+      return Array.isArray(data.pages) && data.pages.length ? data : null;
     }
 
     async function cacheOfflineLibraryWork(obra) {
@@ -4273,6 +4326,14 @@
         completed += batch.filter(result => result.status === "fulfilled" && result.value).length;
       }
       return completed;
+    }
+
+    async function removeTemporaryServerWork(title) {
+      const response = await fetch(`/api/library?path=${encodeURIComponent(title)}`, { method: "DELETE" });
+      if (!response.ok && response.status !== 404) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || `Não foi possível remover a cópia temporária (HTTP ${response.status}).`);
+      }
     }
 
     async function removeOfflineLibraryCache(path) {
@@ -4379,15 +4440,7 @@
           const obra = library[index];
           buttons.forEach(button => { button.textContent = `Preparando ${index + 1}/${library.length}...`; });
           try {
-            let savedWork = await getOfflineWorkRecordByTitle(obra.manga);
-            if (!savedWork?.manga) {
-              const match = await findOnlineMangaMatch(obra.manga);
-              if (!match) throw new Error("Detalhes da obra não encontrados.");
-              const response = await fetch(`/api/manga?url=${encodeURIComponent(match.url)}&source=${encodeURIComponent(match.fonte)}`);
-              if (!response.ok) throw new Error("Não foi possível carregar os detalhes da obra.");
-              const manga = await response.json();
-              await saveOfflineWorkRecord(manga);
-            }
+            await ensureOfflineWorkDetails(obra.manga);
             cachedFiles += await cacheOfflineLibraryWork(obra);
           } catch (error) {
             failures.push(`${obra.manga}: ${error.message}`);
@@ -5329,7 +5382,7 @@
       }
       container.innerHTML = globalLibraryData.map((obra, idx) => {
         const tid = `lib-thumb-${idx}`;
-        const coverUrl = obra.cover ? apiUrl(`/api/file?path=${encodeURIComponent(obra.cover)}`) : getCachedCover(obra.manga);
+        const coverUrl = obra.cover ? localApiUrl(`/api/file?path=${encodeURIComponent(obra.cover)}`) : getCachedCover(obra.manga);
         if (!coverUrl) setTimeout(() => resolveOfflineCover(obra.manga, tid), 50);
         return `<div class="card" onclick="openOfflineManga(${idx})"><div class="card-thumb" id="${tid}">${coverUrl ? `<img src="${coverUrl}" alt="${esc(obra.manga)}" loading="lazy" />` : `<div class="card-no-img">Buscando capa...</div>`}<span class="source-tag source-offline">Offline</span></div><div class="card-body"><div class="card-title">${esc(obra.manga)} <span style="font-size:0.82em;color:var(--muted);font-weight:500;">(Offline)</span></div><div class="card-meta">${obra.items.length} cap\u00edtulo(s)</div><button class="btn btn-danger btn-sm" type="button" data-delete-offline-path="${esc(obra.manga)}" data-delete-offline-label="${esc(obra.manga)}" onclick="event.stopPropagation();deleteOfflineFromButton(this)">Apagar download</button></div></div>`;
       }).join("");
@@ -5365,7 +5418,7 @@
       const fallbackCover = getCachedCover(obra.manga);
       container.innerHTML = obra.items.map(it => {
         const isFile = it.type !== "folder";
-        const thumbUrl = it.cover ? apiUrl(`/api/file?path=${encodeURIComponent(it.cover)}`) : fallbackCover;
+        const thumbUrl = it.cover ? localApiUrl(`/api/file?path=${encodeURIComponent(it.cover)}`) : fallbackCover;
         return `<div class="netflix-card"><div class="netflix-thumb" style="aspect-ratio:3/4;background:#e2e8f0;">${thumbUrl ? `<img src="${thumbUrl}" alt="${esc(it.name)}" loading="lazy" />` : `<div class="card-no-img">Sem pr\u00e9via</div>`}<span class="netflix-badge">${it.items_count ? it.items_count + ' p\u00e1gs' : esc(it.type.toUpperCase())}</span></div><div class="netflix-body" style="flex-direction:column;align-items:flex-start;gap:8px;"><strong class="netflix-title" style="width:100%;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;height:2.6em;line-height:1.3;" title="${esc(it.name)}">${esc(it.name)}</strong><div style="display:flex;width:100%;justify-content:space-between;align-items:center;"><span style="font-size:0.78rem;color:var(--muted);">${it.size_kb} KB</span>${isFile ? `<a class="btn btn-sm btn-success" href="${apiUrl(`/api/file?path=${encodeURIComponent(it.rel_path)}`)}" target="_blank" rel="noopener" data-offline-file-path="${esc(it.rel_path)}" onclick="openOfflineFile(event, this.dataset.offlineFilePath, ${it.type !== "pdf"})">${ico("globe")} Abrir</a>` : `<span class="pill">Pasta</span>`}</div><button class="btn btn-sm btn-danger" type="button" style="width:100%;" data-delete-offline-path="${esc(it.rel_path)}" data-delete-offline-label="${esc(it.name)}" onclick="event.stopPropagation();deleteOfflineFromButton(this)">Apagar ${isFile ? "arquivo" : "pasta"}</button></div></div>`;
       }).join("");
       document.getElementById("library-modal").classList.remove("hidden");
@@ -5815,12 +5868,15 @@
       if (isReaderFullscreen(reader)) reader.scrollTo({ top: 0, behavior: "smooth" });
       else window.scrollTo({ top: 0, behavior: "smooth" });
       try {
-        const pagesUrl = offlinePath
-          ? apiUrl(`/api/offline-chapter-pages?path=${encodeURIComponent(offlinePath)}`)
-          : `/api/chapter-pages?url=${encodeURIComponent(url)}&source=${encodeURIComponent(currentManga.fonte)}`;
-        const response = await fetch(pagesUrl);
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || "Não foi possível carregar as páginas.");
+        let data = offlinePath ? await getCachedOfflineChapterPages(offlinePath) : null;
+        if (!data) {
+          const pagesUrl = offlinePath
+            ? apiUrl(`/api/offline-chapter-pages?path=${encodeURIComponent(offlinePath)}`)
+            : `/api/chapter-pages?url=${encodeURIComponent(url)}&source=${encodeURIComponent(currentManga.fonte)}`;
+          const response = await fetch(pagesUrl);
+          data = await response.json();
+          if (!response.ok) throw new Error(data.detail || "Não foi possível carregar as páginas.");
+        }
         if (requestId !== chapterReader.requestId) {
           releaseDailyWebRead(reservation);
           return;
@@ -6041,7 +6097,7 @@
       const page = chapterReader.pages[index];
       if (!page) return "";
       return chapterReader.offlinePath
-        ? apiUrl(`/api/file?path=${encodeURIComponent(page)}`)
+        ? localApiUrl(`/api/file?path=${encodeURIComponent(page)}`)
         : proxyUrl(page, currentManga?.fonte === "GoMangas" ? "https://gomangas.com/" : chapterReader.url);
     }
 
@@ -6581,20 +6637,39 @@
         document.getElementById("tasks-badge").textContent = activeCount > 0 ? activeCount : tasks.length;
         renderTasks(tasks);
         const completedTasks = tasks.filter(t => (t.status === "completed" || t.status === "partial") && t.files?.length);
-        const newCompletedTasks = completedTasks.filter(t => !refreshedDownloadTasks.has(t.id));
-        completedTasks.forEach(t => refreshedDownloadTasks.add(t.id));
+        const now = Date.now();
+        const newCompletedTasks = completedTasks.filter(t =>
+          !refreshedDownloadTasks.has(t.id) && now >= (downloadCacheRetryAt.get(t.id) || 0)
+        );
         if (newCompletedTasks.length) {
           await loadHomeLibrary();
           for (const task of newCompletedTasks) {
             const downloadedWork = findDownloadedManga(task.manga_titulo);
-            if (!downloadedWork) continue;
             try {
+              if (!downloadedWork) throw new Error("Os arquivos concluídos ainda não apareceram na Biblioteca.");
               const cachedFiles = await cacheOfflineLibraryWork(downloadedWork);
+              await ensureOfflineWorkDetails(downloadedWork.manga);
+              refreshedDownloadTasks.add(task.id);
+              downloadCacheRetryAt.delete(task.id);
               showToast(`${downloadedWork.manga}: arquivos preparados para uso offline (${cachedFiles} novos).`);
+              const sameWorkActive = tasks.some(other =>
+                normalizeMangaTitle(other.manga_titulo) === normalizeMangaTitle(task.manga_titulo) &&
+                (other.status === "queued" || other.status === "running")
+              );
+              if (!sameWorkActive) {
+                try {
+                  await removeTemporaryServerWork(downloadedWork.manga);
+                } catch (cleanupError) {
+                  console.warn("A cópia do servidor não pôde ser removida após o cache local.", cleanupError);
+                }
+              }
             } catch (error) {
+              downloadCacheRetryAt.set(task.id, Date.now() + 30000);
               showToast(`Download concluído, mas não foi possível salvar tudo offline: ${error.message}`);
             }
           }
+          loadHomeHistory();
+          loadRecentChapterHistory();
           if (currentManga) {
             currentOfflineWork = findDownloadedManga(currentOfflineWork?.manga || currentManga.titulo);
             renderChaptersList();

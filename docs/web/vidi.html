@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vidi</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #ffffff; overflow: hidden; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #10201e; -webkit-font-smoothing: antialiased; }
+  canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
+
+  /* Painel ao lado da esfera */
+  #side {
+    position: fixed;
+    top: 50%;
+    right: 7vw;
+    transform: translateY(-50%);
+    width: min(340px, 88vw);
+    z-index: 2;
+  }
+  #side h1 {
+    margin: 0 0 4px;
+    font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    font-weight: 400;
+    font-size: 34px;
+    letter-spacing: .04em;
+    color: #052e2b;
+  }
+  #side .subtitle { margin: 0 0 24px; font-size: 13px; color: #8a9a98; }
+
+  .pickers { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
+  .tile {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 9px; height: 100px; padding: 12px;
+    background: transparent; border: 0; border-radius: 0;
+    color: #4f6f6c; font: inherit; cursor: pointer;
+    transition: color .25s, transform .25s cubic-bezier(.16, 1, .3, 1);
+  }
+  .tile:hover { color: #052e2b; transform: translateY(-2px); }
+  .tile:focus-visible, .go:focus-visible { outline: 2px solid #5eead4; outline-offset: 3px; }
+  .tile.selected { color: #0f766e; }
+  .tile svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .tile-label { font-size: 12px; font-weight: 500; color: #4a5e5c; line-height: 1.2; }
+  .tile-status { max-width: 100%; padding: 0 4px; font-size: 11px; color: #8a9a98; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile.selected .tile-status { color: #0d9488; font-weight: 600; }
+
+  .go {
+    width: 100%; padding: 12px; border: 0; border-radius: 0;
+    background: transparent; color: #0d9488; font: inherit; font-size: 15px; font-weight: 500;
+    letter-spacing: .12em; text-transform: uppercase;
+    cursor: pointer; transition: color .2s, letter-spacing .25s;
+  }
+  .go:hover:not(:disabled) { color: #052e2b; letter-spacing: .2em; }
+  .go:disabled { color: #c5d6d3; cursor: not-allowed; }
+
+  #msg { min-height: 18px; margin-top: 12px; font-size: 12px; color: #b91c1c; }
+  #msg.info { color: #8a9a98; }
+
+  /* Sucesso */
+  #successView { display: none; flex-direction: column; align-items: flex-start; animation: fadeIn .4s ease forwards; }
+  @keyframes fadeIn { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: none; } }
+  .check-container { width: 56px; height: 56px; display: grid; place-items: center; margin: 4px 0 14px; }
+  .checkmark { width: 30px; height: 30px; stroke: #14b8a6; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+  .checkmark-path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: check .5s cubic-bezier(.65, 0, .45, 1) .15s forwards; }
+  @keyframes check { to { stroke-dashoffset: 0; } }
+  .success-text { font-size: 20px; font-weight: 600; color: #052e2b; margin-bottom: 4px; }
+  .success-sub { font-size: 13px; color: #8a9a98; margin-bottom: 20px; }
+  .ip-box {
+    display: inline-flex; align-items: center; gap: 8px; padding: 0;
+    background: transparent; border-radius: 0;
+    font-family: ui-monospace, Menlo, monospace; font-size: 13px; font-weight: 500; color: #052e2b;
+  }
+  .dot { width: 7px; height: 7px; background: #14b8a6; border-radius: 50%; }
+
+  /* Telas estreitas: esfera em cima, painel embaixo */
+  @media (max-width: 760px) {
+    #side { top: auto; bottom: 5vh; right: 50%; transform: translateX(50%); text-align: center; }
+    #successView { align-items: center; }
+  }
+  @media (prefers-reduced-motion: reduce) { .tile, .go { transition: none; } }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;1,400&display=swap" rel="stylesheet">
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="side">
+  <div id="mainView">
+    <h1>Vidi</h1>
+    <p class="subtitle">Selecione os arquivos para entrar</p>
+
+    <div class="pickers">
+      <button type="button" class="tile" id="tileDir" aria-label="Escolher pasta Syra">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+        <span class="tile-label">Pasta Syra</span>
+        <span class="tile-status" id="statusDir">Toque p/ escolher</span>
+      </button>
+
+      <button type="button" class="tile" id="tileModel" aria-label="Escolher modelo .vw">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/></svg>
+        <span class="tile-label">Modelo (.vw)</span>
+        <span class="tile-status" id="statusModel">Toque p/ escolher</span>
+      </button>
+    </div>
+
+    <button type="button" class="go" id="go" disabled>Entrar</button>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </div>
+
+  <div id="successView">
+    <div class="check-container">
+      <svg class="checkmark" viewBox="0 0 24 24" aria-hidden="true"><polyline class="checkmark-path" points="20 6 9 17 4 12"/></svg>
+    </div>
+    <div class="success-text">Pronto!</div>
+    <div class="success-sub">Servidor de visão rodando em:</div>
+    <div class="ip-box"><div class="dot"></div><span id="addr">127.0.0.1:8000</span></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const $ = function (id) { return document.getElementById(id); };
+
+  const COUNT = 1800;
+  const SPEED_Y = 0.0025;
+  const FOCAL = 900;
+  const SIGMA = 0.38;
+
+  let w, h, dpr, radius, cx, cy;
+  let tR, tX, tY;
+
+  const points = [];
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < COUNT; i++) {
+    const y = 1 - (i / (COUNT - 1)) * 2;
+    const r = Math.sqrt(1 - y * y);
+    const theta = golden * i;
+    points.push({
+      x: Math.cos(theta) * r, y: y, z: Math.sin(theta) * r,
+      phase: Math.random() * Math.PI * 2,
+      dark: Math.random() < 0.38,        // parte das partículas é preta, o resto é roxa
+      ox: 0, oy: 0, vx: 0, vy: 0
+    });
+  }
+
+  // Esfera à esquerda em telas largas; no topo em telas estreitas
+  function layout() {
+    if (w > 760) {
+      tR = Math.min(h * 0.34, (w - Math.min(340, w * 0.88) - w * 0.07) * 0.40);
+      tX = (w - Math.min(340, w * 0.88) - w * 0.07) / 2 + w * 0.02;
+      tY = h / 2;
+    } else {
+      const side = $('side').getBoundingClientRect();
+      const avail = Math.max(120, side.top - 16);
+      tR = Math.max(60, Math.min(w * 0.3, (avail - 24) / 2.24));
+      tX = w / 2;
+      tY = Math.max(tR * 1.12 + 8, avail / 2);
+    }
+  }
+
+  function resize() {
+    dpr = window.devicePixelRatio || 1;
+    w = window.innerWidth;
+    h = window.innerHeight;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    layout();
+    radius = tR; cx = tX; cy = tY;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+  if (window.ResizeObserver) new ResizeObserver(layout).observe($('side'));
+
+  // ---- Pulsos ----
+  const pulses = [];
+  function regionFor(ch) {
+    const code = ch.codePointAt(0);
+    const lon = (code * 2.399963) % (Math.PI * 2);
+    const v = ((code * 37) % 101) / 100;
+    const lat = Math.asin(v * 2 - 1);
+    return { x: Math.cos(lat) * Math.cos(lon), y: Math.sin(lat), z: Math.cos(lat) * Math.sin(lon) };
+  }
+  function hueFor(ch) {
+    const v = ((ch.codePointAt(0) * 47) % 100) / 100;
+    return -35 + v * 80;
+  }
+  function addPulse(dir, amp, hue) {
+    pulses.push({ x: dir.x, y: dir.y, z: dir.z, t0: performance.now(), amp: amp, hue: hue });
+    if (pulses.length > 60) pulses.shift();
+  }
+  function randomPulse(amp) {
+    const p = points[Math.floor(Math.random() * COUNT)];
+    addPulse({ x: p.x, y: p.y, z: p.z }, amp, -30 + Math.random() * 70);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Backspace') { addPulse(regionFor('\b'), -0.04, hueFor('\b')); return; }
+    if (e.key.length === 1) addPulse(regionFor(e.key), 0.06, hueFor(e.key));
+  });
+
+  // ---- Estado "pensando" (usado ao iniciar o servidor) ----
+  let thinkStart = 0, thinkEnd = 0;
+  function startThinking() { thinkStart = performance.now(); thinkEnd = 0; }
+  function stopThinking() { if (thinkStart && !thinkEnd) thinkEnd = performance.now(); }
+
+  // ---- Mouse / toque ----
+  const mouse = { x: -1e4, y: -1e4, lx: -1e4, ly: -1e4, speed: 0, active: false };
+  function aim(e) {
+    if (!mouse.active) { mouse.lx = e.clientX; mouse.ly = e.clientY; }
+    mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
+  }
+  window.addEventListener('pointermove', aim);
+  window.addEventListener('pointerdown', function (e) { aim(e); randomPulse(0.08); });
+  window.addEventListener('pointerup', function (e) { if (e.pointerType !== 'mouse') mouse.active = false; });
+  window.addEventListener('pointercancel', function () { mouse.active = false; });
+  window.addEventListener('blur', function () { mouse.active = false; });
+  document.documentElement.addEventListener('mouseleave', function () { mouse.active = false; });
+
+  // ---- Fluxo: pasta Syra (onde está o vw_turbo.py) + modelo .vw + entrar ----
+  const api = function () { return window.pywebview && window.pywebview.api; };
+  let selectedDir = '', selectedModel = '';
+
+  function checkReady() { $('go').disabled = !(selectedDir && selectedModel); }
+  function say(text, info) {
+    $('msg').className = info ? 'info' : '';
+    $('msg').textContent = text;
+  }
+  function baseName(p) { return p.split(/[\\/]/).pop() || p; }
+
+  async function pick(kind) {
+    if (!api()) { say('Abra esta página pelo aplicativo Vidi para escolher arquivos.'); return; }
+    try {
+      const p = await (kind === 'dir' ? api().pick_folder() : api().pick_model());
+      if (!p) return;
+      if (kind === 'dir') {
+        selectedDir = p;
+        $('statusDir').textContent = baseName(p);
+        $('tileDir').classList.add('selected');
+      } else {
+        selectedModel = p;
+        $('statusModel').textContent = baseName(p);
+        $('tileModel').classList.add('selected');
+      }
+      say('');
+      randomPulse(0.07);
+      checkReady();
+    } catch (err) {
+      say('Erro: ' + err);
+    }
+  }
+  $('tileDir').addEventListener('click', function () { pick('dir'); });
+  $('tileModel').addEventListener('click', function () { pick('model'); });
+
+  $('go').addEventListener('click', async function () {
+    const btn = $('go');
+    btn.disabled = true;
+    say('Iniciando servidor...', true);
+    startThinking();
+    try {
+      if (!api()) throw new Error('API do aplicativo indisponível.');
+      const res = await api().start_server(selectedDir, selectedModel);
+      if (res && res.ok) {
+        if (res.address) $('addr').textContent = res.address;
+        $('mainView').style.display = 'none';
+        $('successView').style.display = 'flex';
+        for (let k = 0; k < 5; k++) randomPulse(0.07);
+      } else {
+        say(res && res.error ? res.error : 'Erro ao iniciar servidor.');
+        btn.disabled = false;
+      }
+    } catch (err) {
+      say('Erro: ' + (err && err.message ? err.message : err));
+      btn.disabled = false;
+    }
+    stopThinking();
+    layout();
+  });
+
+  // ---- Animação ----
+  let angleY = 0;
+  const tiltX = 0.35;
+  const cosX = Math.cos(tiltX), sinX = Math.sin(tiltX);
+  let t = 0;
+
+  function frame(now) {
+    ctx.clearRect(0, 0, w, h);
+
+    radius += (tR - radius) * 0.08;
+    cx += (tX - cx) * 0.08;
+    cy += (tY - cy) * 0.08;
+
+    let level = 0, tk = 0;
+    if (thinkStart) {
+      const el = now - thinkStart;
+      let l = Math.min(1, el / 600);
+      if (thinkEnd) {
+        const out = (now - thinkEnd) / 1000;
+        if (out >= 1) { thinkStart = 0; l = 0; }
+        else l *= 1 - out;
+      }
+      if (thinkStart) { level = l * l * (3 - 2 * l); tk = el / 1000; }
+    }
+
+    angleY += SPEED_Y * (1 + 3 * level);
+    t += 0.01;
+    const cosY = Math.cos(angleY), sinY = Math.sin(angleY);
+
+    for (let i = pulses.length - 1; i >= 0; i--) {
+      if ((now - pulses[i].t0) / 1000 > 3) pulses.splice(i, 1);
+    }
+    const act = pulses.map(function (p) {
+      const age = (now - p.t0) / 1000;
+      return { x: p.x, y: p.y, z: p.z, age: age, env: Math.exp(-age * 1.5), amp: p.amp, hue: p.hue };
+    });
+
+    const orbits = [];
+    if (level > 0) {
+      const a1 = tk * 1.9, a2 = tk * 1.3 + 2.4;
+      orbits.push(
+        { x: Math.cos(a1), y: Math.sin(tk * 1.1) * 0.7, z: Math.sin(a1) },
+        { x: -Math.cos(a2), y: Math.cos(tk * 0.9) * 0.7, z: Math.sin(a2) }
+      );
+      for (const o of orbits) {
+        const l = Math.sqrt(o.x * o.x + o.y * o.y + o.z * o.z);
+        o.x /= l; o.y /= l; o.z /= l;
+      }
+    }
+    const breath = level * 0.025 * Math.sin(tk * 3.2);
+
+    const reach = Math.max(80, radius * 0.55);
+    const reach2 = reach * reach;
+    if (mouse.active) {
+      const mdx = mouse.x - mouse.lx, mdy = mouse.y - mouse.ly;
+      mouse.speed += (Math.sqrt(mdx * mdx + mdy * mdy) - mouse.speed) * 0.2;
+    } else {
+      mouse.speed *= 0.8;
+    }
+    mouse.lx = mouse.x; mouse.ly = mouse.y;
+    const mouseBoost = (1 + Math.min(1.5, mouse.speed / 25)) * (reach / 110);
+
+    const projected = [];
+    for (const p of points) {
+      let disp = 0, glow = 0, hueShift = 0;
+      for (const a of act) {
+        const dx = p.x - a.x, dy = p.y - a.y, dz = p.z - a.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        const g = Math.exp(-d2 / (2 * SIGMA * SIGMA));
+        if (g < 0.01) continue;
+        const wave = 0.65 + 0.35 * Math.sin(a.age * 12 - Math.sqrt(d2) * 9);
+        disp += a.amp * g * a.env * wave;
+        glow += g * a.env;
+        hueShift += a.hue * g * a.env;
+      }
+      if (level > 0) {
+        const band = Math.sin(p.y * 5 - tk * 4.5);
+        disp += level * 0.03 * band;
+        glow += level * 0.2 * (band * 0.5 + 0.5);
+        hueShift += level * 22 * Math.sin(p.y * 3 - tk * 3 + p.x * 1.5);
+        for (const o of orbits) {
+          const dx = p.x - o.x, dy = p.y - o.y, dz = p.z - o.z;
+          const g = Math.exp(-(dx * dx + dy * dy + dz * dz) / (2 * 0.3 * 0.3));
+          glow += level * g * 0.8;
+          disp += level * g * 0.05;
+          hueShift += level * g * 30;
+        }
+      }
+      if (glow > 1) glow = 1;
+
+      const m = 1 + Math.sin(t + p.phase) * 0.008 + disp + breath;
+      const px = p.x * m, py = p.y * m, pz = p.z * m;
+
+      const x = px * cosY + pz * sinY;
+      const z = -px * sinY + pz * cosY;
+      const y2 = py * cosX - z * sinX;
+      const z2 = py * sinX + z * cosX;
+
+      const scale = FOCAL / (FOCAL + z2 * radius);
+      const bx = cx + x * radius * scale;
+      const by = cy + y2 * radius * scale;
+
+      let fx = 0, fy = 0;
+      if (mouse.active) {
+        const dx = bx - mouse.x, dy = by - mouse.y;
+        const dm2 = dx * dx + dy * dy;
+        if (dm2 < reach2 && dm2 > 0.01) {
+          const d = Math.sqrt(dm2);
+          const tt = 1 - d / reach;
+          const f = tt * tt * mouseBoost;
+          const nx = dx / d, ny = dy / d;
+          fx = (nx - ny * 0.35) * f;
+          fy = (ny + nx * 0.35) * f;
+        }
+      }
+      p.vx = (p.vx + fx * 2.2 - p.ox * 0.045) * 0.86;
+      p.vy = (p.vy + fy * 2.2 - p.oy * 0.045) * 0.86;
+      p.ox += p.vx;
+      p.oy += p.vy;
+      const moved = Math.min(1, Math.sqrt(p.ox * p.ox + p.oy * p.oy) / (radius * 0.2));
+
+      projected.push({
+        sx: bx + p.ox, sy: by + p.oy,
+        depth: (z2 + 1) / 2, scale: scale, z: z2,
+        dark: p.dark,
+        glow: Math.min(1, glow + moved * 0.5),
+        hue: hueShift + moved * 18
+      });
+    }
+
+    projected.sort(function (a, b) { return b.z - a.z; });
+
+    for (const q of projected) {
+      const front = 1 - q.depth;
+      const size = (0.8 + front * 1.9 * q.scale) * (1 + q.glow * 0.4);
+      const alpha = Math.min(1, 0.22 + front * 0.78 + q.glow * 0.15);
+      const hue = 178 + Math.max(-22, Math.min(30, q.hue * 0.5));
+      let sat, light;
+      if (q.dark) {
+        // partículas pretas (ganham um toque de roxo quando brilham)
+        sat = 8 + q.glow * 60;
+        light = 5 + front * 12 + q.glow * 38;
+      } else {
+        // partículas roxas
+        sat = 72 + q.glow * 14;
+        light = 34 + front * 20 + q.glow * 10;
+      }
+      ctx.beginPath();
+      ctx.fillStyle = 'hsla(' + hue + ',' + sat + '%,' + light + '%,' + alpha + ')';
+      ctx.arc(q.sx, q.sy, size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
